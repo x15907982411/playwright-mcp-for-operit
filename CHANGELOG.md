@@ -2,6 +2,61 @@
 
 本插件遵循 [语义化版本](https://semver.org/lang/zh-CN/)，但请注意：**插件自身版本与上游 `@playwright/mcp` 版本是两条独立的版本线**。
 
+## [1.1.1] - 2026-12-06
+
+### 跟上上游 0.0.86
+
+`@playwright/mcp` 从 0.0.85 升到 0.0.86，`playwright-core` 从 `1.66.0-alpha-2026-11-09` 走到 `1.66.0-alpha-2026-11-18`。
+
+这次上游的运行时入口一行没动：`cli.js` / `index.js` / `index.d.ts` 逐字节一致，`config.d.ts` 只多了两个类型定义，`package.json` 只换了依赖版本号。真正干活的是 `playwright-core`。
+
+上游 0.0.86 的变化，挑对手机有用的说：
+
+- `--session-name` / `--session-color`：给同一浏览器里的不同客户端命名、上色（配合 `--extension` 的标签组）。Operit 走 stdio，用不到
+- **Linux ARM64 可以装稳定版 Chrome 了**：`install-browser chrome` 不再拒绝 arm64。本设备仍继续用钉死的 Chromium 1237，安装策略不变
+- **下载同名文件不再互相覆盖**：以前两次下载都叫 `report.pdf` 时后一次会盖掉前一次，现在自动加数字后缀（`report-1.pdf`）
+- **CDP 连接不再被卡死的页面拖死**：某个标签页渲染进程无响应时，最多等 10 秒就继续，其他标签页还能用
+- **`browser_close` 的描述与输出修正**：它一直关的是整个浏览器（所有标签页），以前描述和返回的代码写成了关单个页面；要关单个标签页请用 `browser_tabs` 的 `close`
+- `browser_run_code_unsafe` 在既没给 `code` 也没给 `filename` 时会明确报错，而不是静默通过
+- `browser_file_upload` 不带 `paths` 取消文件选择时，不再生成非法的 `setFiles(undefined)`，也不会清掉之前选好的文件
+- Chromium 的 Service Worker 现在也跟随 `contextOptions.timezoneId`
+- `locateOnlyVisible` 开启时，`first()` / `last()` / `nth()` 在可见元素里选，不再先选中隐藏元素再过滤
+
+### 25 个工具，这次明明白白列出来
+
+README 新增一张完整工具清单表（25 个 `browser_*`，逐个一句话说明）。背景：工具面是转发器运行时动态注册的，几个收录站抓不到，MCP Observatory 上只能显示 `0 tools recorded`。从 README 侧把这份清单补上，比让爬虫去猜代码靠谱。
+
+### 顺手清掉的旧账
+
+- `install.sh` 里从 Chromium 路径提取 build 号的两处 `sed`，以前只认 `chromium-1237` 这种目录名。当 `chrome` 是指向 `chromium_headless_shell-1237/...` 的符号链接时，`realpath` 之后提取会失败，打印「build=未知」并跳过版本下限检查。现在 `chromium-1237` 与 `chromium_headless_shell-1237` 都能正确提取（v1.0.9 记录的遗留项，原计划 v1.0.10 修，这次一起改了）
+- 依赖说明里的版本号、「默认用官方源」的原因注释同步到 0.0.86
+
+### 外审发现的两处（R1）
+
+- **转发器 `_chrome_build()` 和安装脚本不一致**：Shell 侧已能识别 `chromium_headless_shell-1237`，Python 侧还只认 `chromium-` 开头的目录。当 `PLAYWRIGHT_CHROME_BIN` 指向 headless shell（或指向它的符号链接）时，build 被解析成 0，「rev>=1246 拒绝启动」的拦截就被绕过了。现在改成正则匹配真实路径段，两侧规则一致，1246 也会被拦截。新增 4 个用例：`chromium_headless_shell-1237` 、`-1246`、`PLAYWRIGHT_CHROME_BIN` 指向 headless shell、符号链接指向 headless shell。
+- **`--keep-deps` 的版本探测把路径拼进了 JS 字面量**：`node -p "require('$RUN_DIR/...')"` 这种写法，路径里一旦有单引号（Linux 合法字符）就是 JS 语法错误，被 `|| true` 吞掉后 `_old_ver` 变空，安装器误判依赖缺失、退化成整目录部署，原 `node_modules` 会被删。现在改用 `process.argv[1]` 传路径，新增 `tests/test_dep_version.sh` 覆盖单引号、空格、文件缺失、非法 JSON 四种情形。
+- **评审材料里混入了 `__pycache__`**：仓库 `.gitignore` 本来就忽略它，只是打包 diff 时没清理。已清理，发布产物只包含 `.py` 源文件。
+
+### 外审 R2 修复
+
+- **Python 与 Shell 的 build 解析优先级不一致**：Python 从路径左侧开始、取第一个匹配目录；Shell 的 sed 因贪婪匹配取最后一个。嵌套路径（外层 `chromium-1237`、内层 `chromium_headless_shell-1246`）时 Python 报 1237、Shell 报 1246，若该路径作为 `PLAYWRIGHT_CHROME_BIN`，真实的 1246 可能被当成 1237 放行。现在 Python 改为从右往左扫，取最接近可执行文件的目录段，与 Shell 语义一致。新增 `tests/test_chrome_build_parity.sh`：同一路径同时喂给 Python 与 Shell，要求结果一致；`test_find_chrome.py` 补嵌套路径与 Windows 风格路径两个用例
+- **反斜杠归一化被写坏**：R1 改函数时 `path.replace("\\", "/")` 实际匹配的是两个反斜杠，Windows 风格路径会解析失败。已改回单反斜杠
+- **CI 显式准备 Node 20**：`test_dep_version.sh` 在缺 node 时输出 SKIP 并 exit 0，若 runner 不再预装 Node，这项回归会静默跳过。现在用 `actions/setup-node@v4` 固定 Node 20
+
+### 外审 R3 修复
+
+- **CI workflow 的 step 结构被破坏**（本次变更自己引入的）：给 workflow 加 Node 准备与 parity 步骤时，插入方式吃掉了相邻 step 的 `- name:` 行，导致 Node setup step 同时含 `uses` 与 `run`，parity 步骤的 `run` 被后一个 `run` 覆盖——实际执行的是卸载脚本检查，parity 测试从未跑过。已重写整个 `checks.yml`，12 个 step 逐一用 YAML 解析器校验：没有 step 同时含 `uses`+`run`，pip / parity / uninstall 三个 `run` 都在。
+- **parity 测试覆盖不足**：Shell 侧没有走 `realpath`、没有符号链接用例，也没断言安装脚本两处 sed 表达式一致。已补：符号链接 fixture（链接路径隐含 1237、真实目标 `headless_shell-1246`），Shell 先 `realpath` 再提取，Python 传原始链接，两边都必须得 1246；另加「两处 sed 表达式唯一值数 = 1」断言。用例从 7 增至 11。
+
+### 本版实测（ZTE W200DS / Android 13 / proot Ubuntu 24 / arm64）
+
+- `tools/list` = **25**，与 0.0.85 工具面一致
+- `browser_navigate` 打开 `https://example.com` 成功（Page Title: Example Domain）
+- `browser_snapshot` 正常返回无障碍树
+- Chromium **1237** 与 `playwright-core@1.66.0-alpha-2026-11-18` 兼容，全程约 5 秒，无需重新下载浏览器
+- CI：一致性 FAIL 0 / WARN 0，负例 9/9，单测 15/15（含新增 4 个 headless shell、嵌套路径、Windows 路径用例），依赖版本探测 7/7，构建号解析一致性 11/11，`--dry-run` 两种模式 exit 0
+- R1 修复后经转发器完整链路复测：`initialize` / `tools/list` = 25 / `browser_navigate` 全通，bootstrap 日志显示 `build=1237`
+
 ## [1.1.0] - 2026-11-14
 
 ### 跟上上游 0.0.85

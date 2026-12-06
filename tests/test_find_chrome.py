@@ -137,5 +137,87 @@ class FindChromeTest(unittest.TestCase):
         self.assertGreaterEqual(1300, mod.KNOWN_BAD_BUILD_MIN)
 
 
+class ChromiumHeadlessShellTest(unittest.TestCase):
+    """2026-12-06 外审 R1：chromium_headless_shell-<build> 必须能解析出 build。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="pw-mcp-hs-")
+        for build in (1237, 1246):
+            directory = os.path.join(cls.tmp, f"chromium_headless_shell-{build}",
+                                     "chrome-headless-shell-linux64")
+            os.makedirs(directory, exist_ok=True)
+            fake = os.path.join(directory, "chrome-headless-shell")
+            with open(fake, "wb") as fh:
+                fh.write(b"\0" * (2 * 1024 * 1024))
+            os.chmod(fake, 0o755)
+        cls.backup = {k: os.environ.get(k) for k in ENV_KEYS}
+
+    @classmethod
+    def tearDownClass(cls):
+        for key, value in cls.backup.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def setUp(self):
+        for key in ENV_KEYS:
+            os.environ.pop(key, None)
+        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = self.tmp
+
+    def _path(self, build: int) -> str:
+        return os.path.join(self.tmp, f"chromium_headless_shell-{build}",
+                            "chrome-headless-shell-linux64", "chrome-headless-shell")
+
+    def test_build_parsed_1237(self):
+        self.assertEqual(load_forwarder()._chrome_build(self._path(1237)), 1237)
+
+    def test_bad_build_gate_detects_1246(self):
+        mod = load_forwarder()
+        build = mod._chrome_build(self._path(1246))
+        self.assertEqual(build, 1246)
+        self.assertGreaterEqual(build, mod.KNOWN_BAD_BUILD_MIN)
+        self.assertNotEqual(build, mod.KNOWN_GOOD_BUILD)
+
+    def test_env_bin_headless_shell_is_checked(self):
+        mod = load_forwarder()
+        p = self._path(1246)
+        os.environ["PLAYWRIGHT_CHROME_BIN"] = p
+        got = mod.find_chrome()
+        self.assertEqual(got, p)
+        self.assertGreaterEqual(mod._chrome_build(got), mod.KNOWN_BAD_BUILD_MIN)
+
+    def test_nested_chromium_dirs_match_shell_semantics(self):
+        """外层 chromium-1237、内层 headless_shell-1246：必须取内层 1246（与 Shell sed 贪婪一致）。"""
+        root = tempfile.mkdtemp(prefix="pw-mcp-nested-")
+        self.addCleanup(shutil.rmtree, root, True)
+        d = os.path.join(root, "chromium-1237", "outer",
+                         "chromium_headless_shell-1246", "chrome-headless-shell-linux64")
+        os.makedirs(d, exist_ok=True)
+        f = os.path.join(d, "chrome-headless-shell")
+        with open(f, "wb") as fh:
+            fh.write(b"\0" * (2 * 1024 * 1024))
+        os.chmod(f, 0o755)
+        self.assertEqual(load_forwarder()._chrome_build(f), 1246)
+
+    def test_windows_style_path_normalized(self):
+        """Windows 风格反斜杠路径也要能解析（单反斜杠归一化，别退回双反斜杠）。"""
+        self.assertEqual(
+            load_forwarder()._chrome_build(r"C:\cache\chromium-1237\chrome-linux\chrome"),
+            1237,
+        )
+
+    def test_symlink_to_headless_shell_resolves_build(self):
+        link_root = tempfile.mkdtemp(prefix="pw-mcp-hs-link-")
+        self.addCleanup(shutil.rmtree, link_root, True)
+        d = os.path.join(link_root, "chromium-1237", "chrome-linux")
+        os.makedirs(d, exist_ok=True)
+        link = os.path.join(d, "chrome")
+        os.symlink(self._path(1246), link)
+        self.assertEqual(load_forwarder()._chrome_build(link), 1246)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

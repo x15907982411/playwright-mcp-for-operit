@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-# Playwright MCP for Operit - 一键部署脚本 (v1.1.0)
+# Playwright MCP for Operit - 一键部署脚本 (v1.1.1)
 #
 # 用法:
 #   bash install.sh                 # 默认：依赖装到 Linux 运行目录（推荐）
@@ -41,8 +41,8 @@
 set -eu
 
 MCP_ID="playwrightmcp"
-MCP_VER="0.0.85"          # 上游 @playwright/mcp 版本
-PLUGIN_VER="1.1.0"       # 本插件自身的版本（写入 pluginMetadata.version）
+MCP_VER="0.0.86"          # 上游 @playwright/mcp 版本
+PLUGIN_VER="1.1.1"       # 本插件自身的版本（写入 pluginMetadata.version）
 OPERIT_DATA_DIR="${OPERIT_DATA_DIR:-/sdcard/Download/Operit}"
 LINUX_RUN_DIR="${LINUX_RUN_DIR:-$HOME/mcp_plugins}"
 INSTALL_MODE="${PW_MCP_INSTALL_MODE:-local}"
@@ -103,6 +103,15 @@ warn() { echo "⚠️  $*" >&2; }
 # ---------------------------------------------------------------- keep-deps 文件提交
 # 三阶段提交：①写临时名 ②备份旧文件 ③逐个 mv，任一失败回滚。
 # 封成函数是为了能让 tests/test_keepdeps_rollback.sh 单独 source 测试。
+# 读取指定 package.json 的 version 字段。
+# 2026-12-06 外审 R1：旧写法把路径拼进 require('...') 的 JS 单引号字面量。
+# 路径里一旦有单引号（Linux 合法字符），JS 就语法错误，又被 || true 吞掉，
+# _old_ver 变空 → --keep-deps 误判「依赖缺失」退化成整目录部署，删掉原 node_modules。
+# 改用 argv 传路径，路径内容不再影响解释器。
+read_dep_version() {
+  node -e 'const fs=require("fs");try{const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(String(p.version||""))}catch(e){}' "$1" 2>/dev/null || true
+}
+
 commit_keepdeps_files() {
   local _src="$1"
   local _dst="$2"
@@ -270,7 +279,7 @@ deploy_run_dir() {
   return 0
 }
 
-# 默认使用官方源：0.0.85 依赖 playwright-core@1.66.0-alpha-*（alpha 版本），
+# 默认使用官方源：0.0.86 依赖 playwright-core@1.66.0-alpha-*（alpha 版本），
 # 国内镜像 registry.npmmirror.com 可能尚未同步 → 会报 ETARGET。
 # 如需镜像，显式设置 PW_MCP_NPM_REGISTRY=https://registry.npmmirror.com
 NPM_REG_ARGS=(--registry "${PW_MCP_NPM_REGISTRY:-https://registry.npmjs.org}")
@@ -285,7 +294,7 @@ case "$NODE_MAJOR" in
 esac
 if [ "$NODE_MAJOR" -lt 20 ]; then
   echo "❌ node 版本过低: $(node -v)（需 ≥20）"
-  echo "   原因：@playwright/mcp 0.0.85 锁定的 playwright / playwright-core 1.66.0-alpha 均声明 engines.node >= 20"
+  echo "   原因：@playwright/mcp 0.0.86 锁定的 playwright / playwright-core 1.66.0-alpha 均声明 engines.node >= 20"
   exit 1
 fi
 log "    node      : $(command -v node) ($(node -v))"
@@ -403,7 +412,7 @@ find_chrome() {
     [ -n "$base" ] && [ -d "$base" ] || continue
     while IFS= read -r found; do
       [ -n "$found" ] || continue
-      build="$(printf '%s' "$found" | sed -n 's|.*chromium-\([0-9][0-9]*\).*|\1|p' | head -1 || true)"
+      build="$(printf '%s' "$found" | sed -n 's|.*chromium[_a-z]*-\([0-9][0-9]*\).*|\1|p' | head -1 || true)"
       [ -n "$build" ] || build=0
       # 优先命中 PW_MCP_PREFERRED_BUILD（与 Python 转发器一致），
       # 未命中时退回「选最大 build」——仅选最大会让安装器报的 build 与实际启动用的对不上。
@@ -428,8 +437,9 @@ CHROME_BIN="$(find_chrome || true)"
 if [ -n "$CHROME_BIN" ]; then
   # build 用真实路径提取：符号链接 chromium-1237/... -> chromium-1300/... 时
   # 直接看路径会把 1300 误报成 1237。
+  # 目录名也可能是 chromium_headless_shell-1237，故正则用 [_a-z]* 兼容下划线形式。
   CHROME_REAL="$(realpath "$CHROME_BIN" 2>/dev/null || printf '%s' "$CHROME_BIN")"
-  CHROME_BUILD="$(printf '%s' "$CHROME_REAL" | sed -n 's|.*chromium-\([0-9][0-9]*\).*|\1|p' | head -1 || true)"
+  CHROME_BUILD="$(printf '%s' "$CHROME_REAL" | sed -n 's|.*chromium[_a-z]*-\([0-9][0-9]*\).*|\1|p' | head -1 || true)"
   log "    ✅ 复用已有 Chromium：$CHROME_BIN（build=${CHROME_BUILD:-未知}）"
   if [ -n "$CHROME_BUILD" ] && [ "$CHROME_BUILD" -lt 1237 ] 2>/dev/null; then
     warn "build=${CHROME_BUILD} 低于期望下限 1237；1237 在旧/新驱动下实测完全兼容，保持现状即可"
@@ -518,7 +528,7 @@ else
     # 又会把包重装一遍，白白多绕一圈，不如当场挑明
     _old_ver=""
     if [ -f "$RUN_DIR/node_modules/@playwright/mcp/package.json" ]; then
-      _old_ver="$(node -p "require('$RUN_DIR/node_modules/@playwright/mcp/package.json').version" 2>/dev/null || true)"
+  _old_ver="$(read_dep_version "$RUN_DIR/node_modules/@playwright/mcp/package.json")"
     fi
     if [ "$_old_ver" = "$MCP_VER" ]; then
       KEEP_DEPS_EFFECTIVE=1
@@ -635,7 +645,7 @@ elif [ "$INSTALL_MODE" != "skip" ] && [ "$DRY_RUN" = 0 ]; then
       log "    ✅ 依赖已安装（启动时无需再下载）"
     else
       warn "npm install 失败，将由转发器首次启动时重试"
-      warn "   注意: 0.0.85 的 alpha 依赖需官方源 https://registry.npmjs.org（国内镜像可能报 ETARGET）"
+      warn "   注意: 0.0.86 的 alpha 依赖需官方源 https://registry.npmjs.org（国内镜像可能报 ETARGET）"
       tail -5 /tmp/pw_npm.log 2>/dev/null || true
     fi
   fi

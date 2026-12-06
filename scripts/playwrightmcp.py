@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Playwright MCP for Operit —— 自举转发器 (v1.1.0)
+Playwright MCP for Operit —— 自举转发器 (v1.1.1)
 
 设计目标：无论从 Operit 市场（自动 npm install）还是手动解压安装，
 首次启动都能自己把依赖补齐，做到真正的「装完即用」。
@@ -21,7 +21,7 @@ Playwright MCP for Operit —— 自举转发器 (v1.1.0)
 环境变量（均可选）：
   NODE_BIN                 指定 node 可执行文件
   PLAYWRIGHT_CHROME_BIN    指定 Chromium 可执行文件
-  PW_MCP_VER               MCP 版本，默认 0.0.85
+  PW_MCP_VER               MCP 版本，默认 0.0.86
   PW_MCP_MIN_BUILD         期望的 chromium build 下限，默认 1237（低于此值仅告警不报错）
   PW_MCP_PREFERRED_BUILD   多个 build 并存时优先选用，默认 1237；设 0 关闭偏好
                            （proot 下 rev1246+ 启动即 SIGTRAP，见 docs/TROUBLESHOOTING.md 问题 13）
@@ -41,6 +41,7 @@ bootstrap.log，便于用户事后排查。
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -64,7 +65,7 @@ def _int_env(name: str, default: int) -> int:
 
 
 MCP_PKG = "@playwright/mcp"
-MCP_VER = os.environ.get("PW_MCP_VER", "0.0.85")
+MCP_VER = os.environ.get("PW_MCP_VER", "0.0.86")
 MIN_CHROMIUM_BUILD = _int_env("PW_MCP_MIN_BUILD", 1237)
 # 已知可用 build：proot 环境下 rev1246+（CFT 154.x）启动即 SIGTRAP，
 # 而 1237 在旧/新驱动下均实测完全兼容。多个 build 并存时优先选它，
@@ -177,7 +178,7 @@ def run(cmd: list[str], timeout: int = 900, env: dict | None = None,
 
 
 def npm_registry_args() -> list[str]:
-    # 默认用官方源：0.0.85 依赖 playwright-core@1.66.0-alpha-*（alpha），
+    # 默认用官方源：0.0.86 依赖 playwright-core@1.66.0-alpha-*（alpha），
     # 国内镜像 npmmirror 可能未同步 -> ETARGET。如需镜像，设 PW_MCP_NPM_REGISTRY。
     registry = os.environ.get("PW_MCP_NPM_REGISTRY") or "https://registry.npmjs.org"
     return ["--registry", registry]
@@ -287,20 +288,24 @@ def install_mcp(node: str) -> str | None:
     return None
 
 
+# 目录名可能是 chromium-1237，也可能是 chromium_headless_shell-1237（下划分段）。
+# 2026-12-06 外审 R1：旧实现只认 part.startswith("chromium-")，headless shell 路径
+# 会被解析成 0，于是「rev>=1246 拒绝启动」的拦截被静默绕过。这里与 install.sh
+# 里 sed 的提取规则保持一致；Shell 的贪婪匹配取最后一个目录段，这里从右往左扫。
+_CHROMIUM_DIR_RE = re.compile(r"^chromium(?:[_-][a-z]+)*[_-](\d+)")
+
 def _chrome_build(path: str) -> int:
-    """从路径中提取 chromium build 号（如 chromium-1237），失败返回 0。"""
+    """从路径中提取 chromium build 号（chromium-1237 / chromium_headless_shell-1237），失败返回 0。"""
     try:
         path = os.path.realpath(path)
     except Exception:  # noqa: BLE001
         pass
     parts = path.replace("\\", "/").split("/")
-    for part in parts:
-        if part.startswith("chromium-"):
-            num = part.split("-", 1)[1]
-            if num.isdigit():
-                return int(num)
+    for part in reversed(parts):
+        match = _CHROMIUM_DIR_RE.match(part)
+        if match:
+            return int(match.group(1))
     return 0
-
 
 def find_chrome() -> str | None:
     env_bin = os.environ.get("PLAYWRIGHT_CHROME_BIN")
@@ -360,7 +365,7 @@ def download_chrome(node: str, cli: str) -> str | None:
     if host:
         env["PLAYWRIGHT_DOWNLOAD_HOST"] = host
     try:
-        # install-browser 才是 @playwright/mcp 0.0.85 的浏览器安装入口
+        # install-browser 才是 @playwright/mcp 0.0.86 的浏览器安装入口
         # （cli.js 内部再映射为下游的 install）；直接传 "install chromium"
         # 会被顶层解析器拒绝：too many arguments. Expected 0 arguments but got 2
         proc = run([node, cli, "install-browser", "chromium"], timeout=1800, env=env)
