@@ -23,7 +23,7 @@ labels: bug
 - Android 版本：
 - 运行环境：proot / Termux / 其他
 - node 版本（node -v）：
-- 脚本/插件版本：v1.0.x
+- 脚本/插件版本：v1.x.y
 
 ## 附加信息
 <!-- 截图、日志文件（敏感信息打码）、相关 issue 链接 -->

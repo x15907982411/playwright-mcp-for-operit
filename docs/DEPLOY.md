@@ -63,7 +63,7 @@ npm i -g @playwright/mcp@0.0.86 --registry https://registry.npmjs.org
 # 方式 C：什么都不做 —— 首次启动时转发器会自动补齐（见第 6 节）
 ```
 
-> ⚠️ `@playwright/mcp` 自带的 playwright 依赖为 **alpha 版**（1.63.0-alpha），其要求的 Chromium revision 可能比稳定版新。**不要盲目下载**（npmmirror 镜像可能没有 arm64 build，返回 404）——优先复用已有 Chromium。
+> ⚠️ `@playwright/mcp` 自带的 playwright 依赖为 **alpha 版**（具体版本由当前锁定的 `@playwright/mcp` 依赖元数据决定），其要求的 Chromium revision 可能比稳定版新。**不要盲目下载**（npmmirror 镜像可能没有 arm64 build，返回 404）——优先复用已有 Chromium。
 
 ## 3. 写入 Operit 配置
 
@@ -145,7 +145,7 @@ python3 -m venv venv
 |---|---|---|
 | 1 | `node` | 报错并提示安装方式（可用 `NODE_BIN` 指定） |
 | 2 | MCP 包：插件内 `node_modules` → 全局 `node_modules` | 都没有 → 自动 `npm install`（本地优先，回退全局） |
-| 3 | Chromium：`PLAYWRIGHT_CHROME_BIN` → 若设了 `PLAYWRIGHT_BROWSERS_PATH` 则只扫该目录，否则扫 `~/.cache/ms-playwright` 与 `/root/.cache/ms-playwright`（多个 build 并存时优先 `PW_MCP_PREFERRED_BUILD`＝1237） | 都没有 → 自动 `install-browser chromium`（约 150MB） |
+| 3 | Chromium：`PLAYWRIGHT_CHROME_BIN` → 若设了 `PLAYWRIGHT_BROWSERS_PATH` 则只扫该目录，否则扫 `~/.cache/ms-playwright` 与 `/root/.cache/ms-playwright`（多个 build 并存时优先 `PW_MCP_PREFERRED_BUILD`＝1237） | 都没有 → 受控下载 known-good build（默认 1237，arm64 约 195MiB）；显式设 `PW_MCP_BROWSER_BUILD=0` 才回到 `install-browser chromium` |
 | 4 | 启动 | `exec` 到 `node cli.js --headless --no-sandbox --executable-path <chrome>` |
 
 环境变量（写在 `mcpServers.playwrightmcp.env` 或系统环境中）：
@@ -153,6 +153,10 @@ python3 -m venv venv
 | 变量 | 默认 | 作用 |
 |---|---|---|
 | `NODE_BIN` | 自动 | 指定 node 可执行文件 |
+| `NPM_BIN` | 与 NODE_BIN 同目录 → PATH | 指定 npm 可执行文件；用于自定义 Node 环境时避免 npm 来自另一套 runtime |
+
+**约束**：`PLAYWRIGHT_CHROME_BIN` 与缓存候选都要求是**完整 Chromium 可执行文件**（普通文件、可执行、>1MiB）。小型 wrapper/launcher 脚本不在支持范围内（可自行包一层调用实际二进制，但本插件不接受它作为 chrome）。
+
 | `PLAYWRIGHT_CHROME_BIN` | 自动 | 指定 Chromium 可执行文件 |
 | `PW_MCP_VER` | `0.0.86` | 自动安装时的版本 |
 | `PW_MCP_MIN_BUILD` | `1237` | 低于此 build 仅告警 |
@@ -160,11 +164,17 @@ python3 -m venv venv
 | `PW_MCP_KNOWN_BAD_MIN` | `1246` | 已知坏 build 下限：选中的 Chromium build >= 此值（且 != 1237）时拒绝启动（防 proot SIGTRAP） |
 | `PW_MCP_AUTO_INSTALL` | `1` | `0` = 不自动安装 MCP 包 |
 | `PW_MCP_AUTO_DOWNLOAD` | `1` | `0` = 不自动下载 Chromium |
+| `PW_MCP_BROWSER_BUILD` | `1237` | 无缓存时受控下载的目标 build；设 `0` 回到上游默认下载（可能下到 1255，被坏 build 拦截拒绝） |
+| `PW_MCP_BROWSER_URL` | 按架构拼接官方 CDN | 覆盖受控下载 URL（如指向内网镜像或本地 zip） |
+
+**支持矩阵**：受控下载的**内置 SHA-256 仅覆盖 arm64/aarch64 + build 1237**（项目目标平台）。其他架构/build 若未显式提供 `PW_MCP_BROWSER_SHA256`，会**拒绝自动下载**并提示改用 `PW_MCP_BROWSER_BUILD=0`（上游 install-browser），不会仅凭 URL 就部署未验证的包。
+
+| `PW_MCP_BROWSER_SHA256` | arm64+1237 内置 | 受控下载的预期 SHA-256。默认官方 URL + arm64 + build 1237 使用内置值 `a188a0c1…`（2026-12-13 真实下载记录）；其他组合未显式提供 SHA 时**拒绝自动下载**（显式提供后才继续）。**自定义 URL 必须显式提供**。用于检测 CDN 变化/下载损坏，不构成来源真实性证明 |
 | `PW_MCP_NPM_REGISTRY` | `https://registry.npmjs.org` | npm 源。**默认官方源**（0.0.86 的 alpha 依赖镜像可能未同步，用镜像会报 ETARGET）；如需镜像自行指定 |
 | `PW_MCP_EXTRA_ARGS` | 空 | 追加给 MCP server 的启动参数（空格分隔） |
 | `PW_MCP_LOG_MAX` | `1048576` | 日志轮转阈值（字节），超限转 `bootstrap.log.1` |
 | `PLAYWRIGHT_BROWSERS_PATH` | 自动 | **显式设置后只搜索该目录**，不再扫默认缓存（Playwright 标准变量）；目录不存在时会告警但不会回退 |
-| `PLAYWRIGHT_DOWNLOAD_HOST` | 官方 CDN | 浏览器下载源（Playwright 标准变量；国内可换镜像） |
+| `PLAYWRIGHT_DOWNLOAD_HOST` | 官方 CDN | **仅对 `PW_MCP_BROWSER_BUILD=0`（上游 `install-browser`）生效**；受控下载请用 `PW_MCP_BROWSER_URL` + `PW_MCP_BROWSER_SHA256` |
 
 诊断日志：`~/mcp_plugins/playwrightmcp/bootstrap.log`（同时输出到 stderr，Operit 日志可见）。
 

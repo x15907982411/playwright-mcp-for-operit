@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-# Playwright MCP for Operit - 一键部署脚本 (v1.1.1)
+# Playwright MCP for Operit - 一键部署脚本 (v1.1.2)
 #
 # 用法:
 #   bash install.sh                 # 默认：依赖装到 Linux 运行目录（推荐）
@@ -42,7 +42,10 @@ set -eu
 
 MCP_ID="playwrightmcp"
 MCP_VER="0.0.86"          # 上游 @playwright/mcp 版本
-PLUGIN_VER="1.1.1"       # 本插件自身的版本（写入 pluginMetadata.version）
+PLUGIN_VER="1.1.2"       # 本插件自身的版本（写入 pluginMetadata.version）
+# 补下载转发器使用的 ref：默认锁定到本插件版本对应的 tag。
+# 开发期可显式设置 PW_MCP_DEV_REF 覆盖（仅开发用，发行物一致性不保证）。
+FORWARDER_REF="${PW_MCP_DEV_REF:-v$PLUGIN_VER}"
 OPERIT_DATA_DIR="${OPERIT_DATA_DIR:-/sdcard/Download/Operit}"
 LINUX_RUN_DIR="${LINUX_RUN_DIR:-$HOME/mcp_plugins}"
 INSTALL_MODE="${PW_MCP_INSTALL_MODE:-local}"
@@ -355,19 +358,22 @@ else
     cp "$FORWARDER_TEMPLATE" "$ANDROID_DIR/playwrightmcp.py"
   else
     warn "未找到 $FORWARDER_TEMPLATE（脚本被单独下载？）"
-    warn "   -> 尝试从仓库自动下载 scripts/playwrightmcp.py ..."
+    warn "   -> 尝试从仓库自动下载 scripts/playwrightmcp.py（ref=$FORWARDER_REF）..."
+    if [ -n "${PW_MCP_DEV_REF:-}" ]; then
+      warn "   !! 开发模式：PW_MCP_DEV_REF=$PW_MCP_DEV_REF 已覆盖发行 ref，发行物一致性不保证"
+    fi
     TMP_FWD="$ANDROID_DIR/.playwrightmcp.py.tmp"
     rm -f "$TMP_FWD"
     # 先下到临时文件，校验（非空 + shebang）通过后再原子替换，避免断线留半成品
     if curl -fsSL --max-time 60 \
-        "https://api.github.com/repos/$REPO_SLUG/contents/scripts/playwrightmcp.py?ref=main" \
+        "https://api.github.com/repos/$REPO_SLUG/contents/scripts/playwrightmcp.py?ref=$FORWARDER_REF" \
         -H "Accept: application/vnd.github.raw" \
         -o "$TMP_FWD" 2>/dev/null \
        && [ -s "$TMP_FWD" ] \
        && head -c 2 "$TMP_FWD" | grep -q '#!' \
 && { command -v python3 >/dev/null 2>&1 && python3 -c "import sys;compile(open(sys.argv[1],encoding='utf-8').read(),sys.argv[1],'exec')" "$TMP_FWD" 2>/dev/null || ! command -v python3 >/dev/null 2>&1; }; then
       mv -f "$TMP_FWD" "$ANDROID_DIR/playwrightmcp.py"
-      log "    V 已自动下载转发器（GitHub API，已校验）"
+      log "    V 已自动下载转发器（ref=$FORWARDER_REF，sha256=$(sha256sum "$ANDROID_DIR/playwrightmcp.py" 2>/dev/null | cut -d' ' -f1)，已计算并记录；未与可信预置摘要比对）"
     else
       rm -f "$TMP_FWD"
       warn "    X 自动下载失败或校验未通过（网络受限？）"
@@ -451,7 +457,7 @@ if [ -n "$CHROME_BIN" ]; then
   fi
 else
   log "    未发现本机 Chromium"
-  log "    → 首次启动时由转发器自动下载（约 150MB；可用 PW_MCP_AUTO_DOWNLOAD=0 关闭）"
+  log "    → 首次启动时由转发器受控下载（arm64 下载包约 195MiB；首次下载+解压建议预留 ≥1GiB；可用 PW_MCP_AUTO_DOWNLOAD=0 关闭）"
 fi
 
 # ---------------------------------------------------------------- 4. 生成配置
@@ -614,9 +620,18 @@ if (stale.length) {
 }
 main.mcpServers.playwrightmcp = seg.mcpServers.playwrightmcp;
 main.pluginMetadata.playwrightmcp = seg.pluginMetadata.playwrightmcp;
-const tmpPath = mainPath + '.tmp.' + process.pid;
-fs.writeFileSync(tmpPath, JSON.stringify(main, null, 2) + '\n');
-fs.renameSync(tmpPath, mainPath);
+const realMain = fs.existsSync(mainPath) ? fs.realpathSync(mainPath) : mainPath;
+let origMode = 0o600;
+try { origMode = fs.statSync(realMain).mode & 0o777; } catch (e) {}
+const tmpPath = realMain + '.tmp.' + process.pid;
+try {
+  fs.writeFileSync(tmpPath, JSON.stringify(main, null, 2) + '\n', { mode: origMode });
+  fs.chmodSync(tmpPath, origMode);
+  fs.renameSync(tmpPath, realMain);
+} catch (e) {
+  try { fs.unlinkSync(tmpPath); } catch (e2) {}
+  throw e;
+}
 console.log('    ✅ 已合并进 ' + mainPath);
 NODE
 
@@ -658,8 +673,16 @@ fi
 # 创建 venv（单纯重启不会重建），因此脚本自己先建好，避免首次重启报错。
 if [ "$DRY_RUN" = 0 ]; then
   step "[5.6/6] 准备 venv（$RUN_DIR/venv）"
-  if [ -x "$RUN_DIR/venv/bin/python" ]; then
-    log "    ✅ 已存在，跳过"
+  if [ -x "$RUN_DIR/venv/bin/python" ] && "$RUN_DIR/venv/bin/python" -c "import sys" >/dev/null 2>&1; then
+    log "    ✅ 已存在且可运行，跳过"
+  elif [ -x "$RUN_DIR/venv/bin/python" ]; then
+    warn "现有 venv 存在但无法运行（可能损坏），尝试重建"
+    rm -rf "$RUN_DIR/venv" || true
+    if python3 -m venv "$RUN_DIR/venv" >/dev/null 2>&1; then
+      log "    ✅ 已重建"
+    else
+      warn "venv 重建失败（缺 python3-venv？）—— Operit 安装/重装插件时会自动创建"
+    fi
   elif python3 -m venv "$RUN_DIR/venv" >/dev/null 2>&1; then
     log "    ✅ 已创建（启动命令 venv/bin/python -m playwrightmcp 可用）"
   else

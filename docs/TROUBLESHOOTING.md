@@ -30,7 +30,7 @@
 **原因（正常行为）**：插件采用**自举设计**。首次启动时，转发器要完成两件重活：
 
 1. 自动 `npm install` 下载 `@playwright/mcp`（几十 MB）；
-2. 本机没有 Chromium 时，自动下载（约 150MB，数分钟）。
+2. 本机没有 Chromium 时，受控下载已知可用的 build 1237（arm64 约 195MiB，数分钟）。
 
 若 Operit 对 MCP 启动有超时限制，第一次可能在你等完之前就被判为失败。
 
@@ -108,7 +108,7 @@ export PLAYWRIGHT_CHROME_BIN=/root/.cache/ms-playwright/chromium-1237/chrome-lin
 >
 > **结论**：优先复用本机已有的 `chromium-1237`，不要盲目下载，也不要升级到 1246+。
 
-**备选**：换官方 CDN：`PLAYWRIGHT_DOWNLOAD_HOST=https://playwright.download.prss.microsoft.com/dbazure/download/playwright`（国内可能慢/不通）。
+**备选**：受控下载改用镜像/离线包：`PW_MCP_BROWSER_URL=<zip URL>` 并同时提供 `PW_MCP_BROWSER_SHA256`（必填）；`PLAYWRIGHT_DOWNLOAD_HOST` 只对 `PW_MCP_BROWSER_BUILD=0` 的上游安装生效。
 
 ## 问题 5：restart_mcp_with_logs 报 Unknown error
 
@@ -233,6 +233,7 @@ export PW_MCP_NPM_REGISTRY=https://registry.npmjs.org
 ```bash
 node -e "console.log(require('@playwright/mcp/package.json').version)"
 # 应输出 0.0.86
+```
 
 ---
 
@@ -288,7 +289,6 @@ ls ~/.cache/ms-playwright/chromium-1237/chrome-linux/chrome
 # → exit 0，输出 <html><head></head><body><h1>hi1237</h1></body></html>
 ```
 
-```
 
 ---
 

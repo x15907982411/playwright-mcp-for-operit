@@ -117,7 +117,7 @@ report "旧命令复活" 1 0
 echo
 
 # ⑦ 的 WARN 1 = 新变量名未同步到 test_find_chrome.py 的 ENV_KEYS（跨文件契约漂移）
-echo "⑦ 代码里的环境变量名与 docstring 对不上（期望 FAIL 2 · WARN 1）"
+echo "⑦ 代码里的环境变量名与 docstring 对不上（期望 FAIL 2 · WARN 2；额外 WARN = 反向漂移）"
 reset_copy
 python3 - "$T/repo/scripts/playwrightmcp.py" <<'PY'
 import sys
@@ -129,7 +129,7 @@ assert s2 != s, "替换未生效"
 open(p, "w", encoding="utf-8").write(s2)
 print("  注入生效")
 PY
-report "变量名不一致" 2 1
+report "变量名不一致" 2 2
 echo
 
 echo "⑧ token 泄露（期望 FAIL 1）"

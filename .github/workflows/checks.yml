@@ -45,7 +45,7 @@ jobs:
         run: python tools/check_consistency.py .
 
       - name: 单元测试（转发器 find_chrome 边界）
-        run: python -m unittest discover -s tests -v
+        run: python -W error::ResourceWarning -m unittest discover -s tests -v
 
       - name: 负例回归（验证检查脚本真的会抓问题；顺带回归 3.9/3.12 的 AST 兼容性）
         if: always()  # 前面的自检失败时仍运行：用于区分「仓库漂移」与「检查器坏了」
@@ -66,6 +66,13 @@ jobs:
       - name: Chromium 构建号解析（Python ⇄ Shell 一致性）
         if: always()
         run: bash tests/test_chrome_build_parity.sh
+
+      - name: 安装 MCP 包（仅冒烟，不装浏览器）
+        run: npm i --no-save @playwright/mcp@0.0.86 --registry https://registry.npmjs.org --no-audit --no-fund
+
+      - name: MCP stdio 冒烟（initialize / tools/list / 工具名快照）
+        if: always()
+        run: python3 tests/mcp_smoke.py
 
       - name: 卸载脚本未知参数应拒绝（exit 2）
         if: always()

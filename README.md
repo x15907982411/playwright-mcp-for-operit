@@ -1,6 +1,6 @@
 # Playwright MCP for Operit
 
-[![version](https://img.shields.io/badge/version-1.1.1-4A90D9?style=flat-square)](https://github.com/x15907982411/playwright-mcp-for-operit)
+[![version](https://img.shields.io/badge/version-1.1.2-4A90D9?style=flat-square)](https://github.com/x15907982411/playwright-mcp-for-operit)
 [![license](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 [![platform](https://img.shields.io/badge/platform-Android%20%2B%20proot%20arm64-blueviolet?style=flat-square)](#环境要求)
 [![tools](https://img.shields.io/badge/browser__tools-25-orange?style=flat-square)](#它能做什么)
@@ -38,7 +38,7 @@
 | **运行平台** | Operit（Android）+ proot Ubuntu 24 | 本项目针对 `aarch64` 构建 |
 | **Node.js** | ≥ 20（实测 v24） | 用于运行 MCP server |
 | **可用内存** | ≥ 1GB | Chromium headless 约占 300–500MB |
-| **磁盘空间** | ~150MB（仅在需下载 Chromium 时） | 已有 Chromium 则零下载 |
+| **磁盘空间** | 下载包 ~195MiB（arm64/1237）；**首次下载+解压峰值约 0.8GiB，建议预留 ≥1GiB** | 已有 Chromium 则零下载 |
 
 ## 它能做什么
 
@@ -111,12 +111,12 @@
 ### 方式一：一键脚本（最推荐）
 **A. 从 Release 下载完整包（国内推荐，无需访问 raw.githubusercontent.com）**
 
-1. 打开 [Releases](https://github.com/x15907982411/playwright-mcp-for-operit/releases/latest)，下载 `playwright-mcp-for-operit-v1.1.1.zip`
+1. 打开 [Releases](https://github.com/x15907982411/playwright-mcp-for-operit/releases/latest)，下载 `playwright-mcp-for-operit-v1.1.2.zip`
 2. 解压后进入目录执行：
 
 ```bash
-unzip playwright-mcp-for-operit-v1.1.1.zip
-cd playwright-mcp-for-operit-v1.1.1
+unzip playwright-mcp-for-operit-v1.1.2.zip
+cd playwright-mcp-for-operit-v1.1.2
 bash install.sh            # 自动完成：环境检查 → 依赖安装 → Chromium 探测 → 配置生成 → 双路径部署 → venv
 ```
 
@@ -169,7 +169,7 @@ bash install.sh --help         # 显示完整帮助
 无论用哪种方式安装，首次启动 MCP 时转发器都会自动兜底：
 
 1. 找不到 `@playwright/mcp` → 自动 `npm install`（插件目录本地优先，回退全局）；
-2. 找不到 Chromium → 先复用本机已有的（`~/.cache/ms-playwright`），实在没有才下载（约 150MB，数分钟）；
+2. 找不到 Chromium → 先复用本机已有的（`~/.cache/ms-playwright`），实在没有才受控下载已知可用的 build 1237（arm64 约 195MiB，数分钟）；
 3. 全程日志写在 `~/mcp_plugins/playwrightmcp/bootstrap.log`。
 
 > 💡 若首次启动因下载超时失败，**再重启一次 MCP 即可**（包与浏览器已就位）。
@@ -198,10 +198,10 @@ browser_take_screenshot()                     // 截图留证
 | 问题 | 答案 |
 |---|---|
 | **手机内存够吗？** | Chromium headless 约占 300–500MB，建议可用内存 ≥ 1GB（实测 8 核 + 1GB 环境运行流畅） |
-| **市场装完重启后第一次很慢 / 失败？** | 正常：首次启动要装 MCP 包 + 准备 Chromium（可能下载 150MB）。**再重启一次 MCP** 即可；进度与错误见 `bootstrap.log` |
+| **市场装完重启后第一次很慢 / 失败？** | 正常：首次启动要装 MCP 包 + 准备 Chromium（可能受控下载约 195MiB）。**再重启一次 MCP** 即可；进度与错误见 `bootstrap.log` |
 | **重启 MCP 报 Unknown error，但插件其实起来了？** | 已知现象：Operit 的重启工具有时会报错，但插件已成功加载。以 `ping_mcp` 能否列出 25 个工具为准 |
 | **`ping_mcp` 工具数对不对？** | 官方 `@playwright/mcp` **v0.0.86 实际是 25 个**。v1.0.0~v1.0.5 文档写「24」是**漏列了 `browser_emulate_media`**，v1.0.6 起已修正 |
-| **插件加载不上 / 报 Unknown error？** | 多为 `pluginMetadata` 字段不完整（缺 `updatedAt` 会触发 Operit 空指针）。请用 v1.0.6 的 `install.sh` 或 `config/mcp_config.json`，**不要手写精简片段** |
+| **插件加载不上 / 报 Unknown error？** | 多为 `pluginMetadata` 字段不完整（缺 `updatedAt` 会触发 Operit 空指针）。请用最新 Release 的 `install.sh` 或 `config/mcp_config.json`，**不要手写精简片段** |
 | **会被网站风控吗？** | 无头浏览器访问少数风控严格的站点（如百度搜索）可能触发验证码，属所有自动化方案的通病；可用真实 UA 或带登录态 cookie 缓解 |
 | **和 Operit 内置 browser 包有何区别？** | 内置包在部分设备有内核兼容问题（页面无法加载）；本方案基于官方 MCP server + 完整 Chromium，实测全链路可用，且多出网络抓包、console 日志等能力 |
 

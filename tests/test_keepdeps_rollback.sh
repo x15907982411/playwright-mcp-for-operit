@@ -11,6 +11,7 @@ INSTALLER="$REPO_ROOT/install.sh"
 [ -f "$INSTALLER" ] || { echo "找不到 install.sh"; exit 1; }
 
 WORK="$(mktemp -d)"
+export FAKE_CNT_DIR="$WORK"
 trap 'rm -rf "$WORK"' EXIT
 
 sed -n '/^commit_keepdeps_files() {$/,/^}$/p' "$INSTALLER" > "$WORK/fn.sh"
@@ -63,7 +64,7 @@ check "用例1 无 .old 残留" "$(ls "$DST1"/*.old.* 2>/dev/null | wc -l)" "0"
 mkdir -p "$WORK/fakebin"
 cat > "$WORK/fakebin/mv" <<'FAKEMV'
 #!/usr/bin/env bash
-CNT=/tmp/pw_fake_mv_count
+CNT="${FAKE_CNT_DIR:?}/pw_fake_mv_count"
 n=$(cat "$CNT" 2>/dev/null || echo 0)
 n=$((n + 1))
 echo "$n" > "$CNT"
@@ -78,7 +79,7 @@ chmod +x "$WORK/fakebin/mv"
 SRC2="$WORK/src2"; DST2="$WORK/dst2"
 mksrc "$SRC2" bad
 mkdst "$DST2"
-rm -f /tmp/pw_fake_mv_count
+rm -f ${FAKE_CNT_DIR:?}/pw_fake_mv_count
 ( PATH="$WORK/fakebin:$PATH" commit_keepdeps_files "$SRC2" "$DST2" ) >/dev/null 2>&1
 rc=$?
 check "用例2 退出码非 0" "$([ "$rc" != 0 ] && echo yes || echo no)" "yes"
@@ -92,7 +93,7 @@ check "用例2 无 .old 残留" "$(ls "$DST2"/*.old.* 2>/dev/null | wc -l)" "0"
 # 这是「最后一道防线」：如果连恢复都失败，程序绝不能把唯一的 .old 备份删掉。
 cat > "$WORK/fakebin/mv3" <<'FAKEMV3'
 #!/usr/bin/env bash
-CNT=/tmp/pw_fake_mv3_count
+CNT=${FAKE_CNT_DIR:?}/pw_fake_mv3_count
 n=$(cat "$CNT" 2>/dev/null || echo 0)
 n=$((n + 1))
 echo "$n" > "$CNT"
@@ -110,7 +111,7 @@ chmod +x "$WORK/fakebin3/mv"
 SRC3="$WORK/src3"; DST3="$WORK/dst3"
 mksrc "$SRC3" worst
 mkdst "$DST3"
-rm -f /tmp/pw_fake_mv3_count
+rm -f ${FAKE_CNT_DIR:?}/pw_fake_mv3_count
 out3=$( PATH="$WORK/fakebin3:$PATH" commit_keepdeps_files "$SRC3" "$DST3" 2>&1 )
 rc3=$?
 check "用例3 退出码非 0" "$([ "$rc3" != 0 ] && echo yes || echo no)" "yes"
@@ -124,7 +125,7 @@ check "用例3 .tmp 已清理" "$(ls "$DST3"/*.tmp.* 2>/dev/null | wc -l)" "0"
 # 期望：py 恢复旧版、requirements.txt 被删除、package.json 保持旧版、无 .old 残留。
 cat > "$WORK/fakebin/mv4" <<'FAKEMV4'
 #!/usr/bin/env bash
-CNT=/tmp/pw_fake_mv4_count
+CNT=${FAKE_CNT_DIR:?}/pw_fake_mv4_count
 n=$(cat "$CNT" 2>/dev/null || echo 0)
 n=$((n + 1))
 echo "$n" > "$CNT"
@@ -146,7 +147,7 @@ echo "OLD-py"  > "$DST4/playwrightmcp.py"
 # 故意不建 requirements.txt
 echo "OLD-pkg" > "$DST4/package.json"
 
-rm -f /tmp/pw_fake_mv4_count
+rm -f ${FAKE_CNT_DIR:?}/pw_fake_mv4_count
 out4=$( PATH="$WORK/fakebin4:$PATH" commit_keepdeps_files "$SRC4" "$DST4" 2>&1 )
 rc4=$?
 check "用例4 退出码非 0" "$([ "$rc4" != 0 ] && echo yes || echo no)" "yes"
@@ -157,7 +158,7 @@ check "用例4 无 .old 残留（回滚全部成功）" "$(ls "$DST4"/*.old.* 2>
 check "用例4 无 .tmp 残留" "$(ls "$DST4"/*.tmp.* 2>/dev/null | wc -l)" "0"
 check "用例4 无「回滚未完成」误报" "$(printf '%s' "$out4" | grep -c '回滚未完成')" "0"
 
-rm -f /tmp/pw_fake_mv_count /tmp/pw_fake_mv3_count /tmp/pw_fake_mv4_count
+rm -f ${FAKE_CNT_DIR:?}/pw_fake_mv_count ${FAKE_CNT_DIR:?}/pw_fake_mv3_count ${FAKE_CNT_DIR:?}/pw_fake_mv4_count
 echo
 echo "keep-deps 回滚测试: PASS=$PASS FAIL=$FAILN"
 [ "$FAILN" = 0 ]

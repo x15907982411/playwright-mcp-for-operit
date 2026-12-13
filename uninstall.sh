@@ -84,7 +84,18 @@ for (const id of ids) {
     delete d.pluginMetadata[id]; n++;
   }
 }
-fs.writeFileSync(p, JSON.stringify(d, null, 2) + '\n');
+const realPath = fs.existsSync(p) ? fs.realpathSync(p) : p;
+let origMode = 0o600;
+try { origMode = fs.statSync(realPath).mode & 0o777; } catch (e) {}
+const tmpPath = realPath + '.tmp.' + process.pid;
+try {
+  fs.writeFileSync(tmpPath, JSON.stringify(d, null, 2) + '\n', { mode: origMode });
+  fs.chmodSync(tmpPath, origMode);
+  fs.renameSync(tmpPath, realPath);
+} catch (e) {
+  try { fs.unlinkSync(tmpPath); } catch (e2) {}
+  throw e;
+}
 console.log('    ✅ 已移除 ' + n + ' 个配置项');
 NODE
     fi

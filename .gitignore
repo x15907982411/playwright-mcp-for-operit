@@ -14,3 +14,9 @@ pw_*.png
 # Python 缓存
 __pycache__/
 *.pyc
+# 运行期产物与备份（v1.1.2）
+venv/
+*.bak.*
+*.log.1
+.old.*
+.tmp.*

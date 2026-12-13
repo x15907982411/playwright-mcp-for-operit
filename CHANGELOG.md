@@ -2,6 +2,149 @@
 
 本插件遵循 [语义化版本](https://semver.org/lang/zh-CN/)，但请注意：**插件自身版本与上游 `@playwright/mcp` 版本是两条独立的版本线**。
 
+## [1.1.2] - 2026-12-13
+
+### 修 A-01：新设备首次启动会「下载成功，然后被自己拒绝」
+
+这是自举链上一个一直没被发现的缺口：
+
+- `playwright-core@1.66.0-alpha-*` 的 `browsers.json` 里，`chromium` 默认下载 revision **1255**
+- proot 下 rev1246+ 启动即 SIGTRAP，转发器会拒绝使用
+- 结果：全新设备（无 `~/.cache/ms-playwright`）首次启动 → 下载 1255 → 被拦截 → 自举失败，用户必须手动准备 1237
+
+修法：无缓存时改为**受控下载已知可用 build**（默认 1237）：
+
+- `PW_MCP_BROWSER_BUILD`（默认 1237；设 0 回到上游默认下载）
+- `PW_MCP_BROWSER_URL` 可覆盖下载源（支持 `file://`，便于离线部署/内网镜像）
+- 1MB 分块 + Range 续传 + 3 次重试；先写临时目录，校验通过后原子改名，失败不破坏已有缓存
+- 解压前拒绝绝对路径与 `..` 路径穿越；解压后显式 chmod，并校验 `chrome-linux/chrome` 存在可执行
+- `PW_MCP_BROWSER_SHA256`：默认官方源 + arm64 + build 1237 使用**内置 SHA-256**；自定义 URL 或无内置摘要的组合**必须显式 pin**；程序**不会自动持久化**首次下载的摘要。校验用于确认下载内容与预期摘要一致，不单独证明来源身份
+- 失败明确报错、不回退默认下载（避免再下 1255），错误信息内嵌手动准备命令
+
+### 修 A-03：单文件安装脚本补下载转发器不再指向 main
+
+`install.sh` 的 API 补下载从 `ref=main` 改为 `ref=v${PLUGIN_VER}`；tag 不存在或校验失败即 exit 1，并提示改用完整 Release 包。开发期可用 `PW_MCP_DEV_REF` 显式覆盖（会打 WARN）。
+
+### 自检扩展
+
+- 上游 MCP 版本纳入 `check_consistency.py`（此前只校验插件版本，`DEPLOY.md` 的旧 alpha 版本因此一路漏到发布）
+- Markdown 围栏配对检查（状态机；带语言的闭合围栏视为错误）
+- ENV_KEYS 反向漂移检查（测试里有、代码从不读取的键）
+
+### 文档
+
+- `DEPLOY.md` 不再写死下游 alpha 版本；`SECURITY.md` / `ISSUE_TEMPLATE` / `CONTRIBUTING.md` / `README.md` 的 `v1.0.x`、`v1.0.6` 陈旧表述更新
+- `TROUBLESHOOTING.md` 问题 12/13 的代码围栏错位修复（此前正文被吞进代码块）
+
+### 测试与脚本加固
+
+- 新增 `tests/mcp_smoke.py`：CI 里真正拉起 MCP server，校验 `initialize` / `tools/list` / 工具名快照（25 项，不装浏览器）
+- 新增 `tests/tool_names.txt` 工具名快照
+- `test_keepdeps_rollback.sh` 的计数文件从 `/tmp` 固定名移入各自 `$WORK`（并发不串扰）
+- `ENV_KEYS` 清掉从未读取的 `PW_MCP_SKIP_INSTALL`，补 3 个新变量
+- 转发器新增 `find_npm()`（`NPM_BIN` → 与 `NODE_BIN` 同目录 → PATH），三处 npm 调用统一使用解析结果
+- `uninstall.sh` 配置写回改为 tmp + `renameSync` 原子替换
+- `install.sh` 的 venv 判定增加一次 `-c "import sys"` 启动校验，损坏时重建
+- `.gitignore` 补 `venv/`、`*.bak.*`、`*.log.1`、`.old.*`、`.tmp.*`
+
+### 外审 R1 的 10 条修复
+
+- **R1-01 解压权限**：`zipfile.extractall` 不恢复权限，而真实 1237 里 `chrome_crashpad_handler`(750)、`chrome_sandbox`(700)、`libEGL.so`(755) 都需要执行位。现在按每个条目的 `ZipInfo.external_attr` 恢复 mode，主 `chrome` 另做 755 兜底
+- **R1-02 内容身份**：`PW_MCP_BROWSER_URL` 自定义源现在**必须**同时提供 `PW_MCP_BROWSER_SHA256`，否则拒绝下载——避免任意结构合法的 ZIP 被误标成 1237 后启动。默认官方 URL 使用内置 SHA（见下）
+- **R1-03 TOFU 表述**：不再声称“自动保存”；未配置哈希时只记录并 WARN。默认官方 URL 的哈希将作为内置常量维护
+- **R1-04 冒烟超时**：`stdout.readline()` 阻塞使 60s 超时形同虚设 → 改为读取线程 + Queue，stderr 独立线程消费；实测假进程恰在 60 秒返回 `FAIL`
+- **R1-05 冒烟 fail-closed**：缺 `cli.js` 默认 FAIL（exit 1），本地调试需显式 `ALLOW_SKIP=1`
+- **R1-06 uninstall 权限/symlink**：tmp+rename 会把 0600 变成 0644；现在先读原文件 mode 并 `chmod` 临时文件，symlink 先 `realpath` 再在目标目录原子替换，异常时清理 tmp。实测：0600 保持、symlink 保留、无 tmp 残留
+- **R1-07 npm 运行时**：npm 的 `#!/usr/bin/env node` 可能命中 PATH 里另一套 Node → 三处 npm 调用统一把选定 Node 的目录前置到子进程 PATH
+- **R1-08 并发/续传**：临时 ZIP 按 URL hash 派生文件名，避免不同源拼接；校验 `Content-Range` 起点，偏移不符则整包重下
+- **R1-09 坏 ZIP**：捕获 `BadZipFile`/`OSError`，清理下载文件并返回统一失败，不再抛 traceback
+- **R1-10 文案**：`install.sh` 头部 v1.1.1 → 1.1.2；market 版本提示改为 SemVer 表述；自检新增「安装脚本头部版本」检查
+
+> ⚠️ **仍未完成**：空 `PLAYWRIGHT_BROWSERS_PATH` 下的真实 195MB 下载与浏览器启动。这是发布前必做验收；内置 SHA 需要该次真实下载后回填。
+
+### 外审 R2 的 10 条修复
+
+- **R2-01 内置 SHA**：默认官方 URL + arm64 + build 1237 使用内置 SHA-256（`a188a0c1…`，2026-12-13 真实下载记录）；其他组合无内置值时仅记录并 WARN；自定义 URL 仍强制显式提供
+- **R2-02 并发下载**：build 级 `flock`（`fcntl`）覆盖下载/校验/解压/部署；锁内先复查，若其他进程已完成则直接复用
+- **R2-03 Range 严格校验**：完整正则解析 `bytes start-end/total`，校验起点、`end>=start`、实际文件长度 == total；初次请求收到 206 直接拒绝
+- **R2-04 ZIP 异常**：捕获 `BadZipFile` / `NotImplementedError` / `RuntimeError` / `EOFError` / `zlib.error` / `OSError`，统一清理 part 文件
+- **R2-05 冒烟语义**：`initialize` 必须无 `error` 且 `result` 为 object；`tools/list` 必须无 `error`、`tools` 为 list 且条目含 `name`；新增 initialize error 负例（实测 FAIL）
+- **R2-06 chmod 失败**：归档标记为可执行的文件 chmod 失败 → 部署失败；部署前检查 `chrome_crashpad_handler` / `chrome_sandbox` / `libEGL.so` / `libGLESv2.so` 的可执行位
+- **R2-07 install 配置写回**：与 uninstall 一致（`realpath` + 保留原 mode + 临时文件），0600 保持、symlink 不被替换
+- **R2-08 下载器测试**：新增 `tests/test_downloader.py`（10 例：全量 / Range 续传 / 短响应 / 意外 206 / `file://` / 权限恢复 / ZIP 穿越 / 坏 ZIP / 自定义 URL 策略），CI 自动运行
+- **R2-09 体积文案**：150MB → 约 195MiB（arm64）
+- **R2-10 表述**：统一为「内置 SHA / 手动 pin，不自动持久化」；自定义 URL 的引导改为「用 `sha256sum` 计算并与可信来源核对」
+
+### 外审 R7 的 4 条 P3 收尾
+
+- **R7-01 CHANGELOG 表述**：把「TOFU 记录（首次下载后记录）」改为「内置 SHA / 自定义组合必须显式 pin / 不自动持久化」
+- **R7-02 `.old` 符号链接残留**：清理旧路径时区分 `os.path.islink` → `os.unlink`，目录才用 `rmtree`。新增用例：符号链接目标不被触碰、`.old` 无残留
+- **R7-03 峰值空间提示**：`market/README.md` 与 `install.sh --dry-run` 补充「首次下载+解压峰值约 0.8GiB，建议预留 ≥1GiB」
+- **R7-04 CI 严格度**：workflow 单测命令固定为 `python -W error::ResourceWarning -m unittest discover -s tests -v`
+
+### 最终候选代码空缓存验收（R7 + 4 条 P3 后，2026-12-13）
+
+- 空目录 `/root/pw_v111/realclean_r7` → 受控下载 204,922,677 B
+- 日志 `SHA-256 校验通过：a188a0c1…`（内置常量自动校验）
+- 解压 642MB；`chrome` / `chrome_crashpad_handler` / `chrome_sandbox` / `libEGL.so` 均 755
+- 完整链路：`initialize` OK / `tools/list`=25 / `browser_navigate` OK（len=311）
+
+### 外审 R6 的 5 条修复
+
+- **R6-01 磁盘空间**：README 区分「下载包 ~195MiB」与「首次下载+解压峰值约 0.8GiB，建议预留 ≥1GiB」；新增 `_zip_uncompressed_size()`，在 SHA 校验后、解压前按 1.1 倍余量检查 `shutil.disk_usage`，不足时**保留已校验 ZIP**并提示「释放空间后重启即可复用，无需重新下载」
+- **R6-02 目标路径冲突**：`chromium-<build>` 若已是普通文件或符号链接，用 `os.replace` 移入 `.old` 隔离备份（移动链接本身，不覆盖链接目标），再原子部署。新增 1 例
+- **R6-03 上游 fallback 文案**：`PW_MCP_BROWSER_BUILD=0` 的日志改为「体积取决于上游版本与架构」，不再写 150MB
+- **R6-04 冒烟 error 负例**：假 CLI 新增 `init-error` / `list-error` 两个模式及断言（exit 1），防止未来误删 JSON-RPC error 检查
+- **R6-05 1MiB 约束**：DEPLOY 注明 `PLAYWRIGHT_CHROME_BIN` 与缓存候选必须是完整 Chromium 可执行文件（>1MiB），不接受 wrapper/launcher
+
+### 外审 R5 的 4 条修复
+
+- **R5-01 锁内缓存复用条件**：抽取 `_is_valid_chrome_candidate(path, expected_build)`（普通文件 + 执行位 + >1MiB + build 匹配），`find_chrome()` 与下载锁内复查共用；9 字节残文件不再被当作完成品复用。新增 2 例：残缓存必须重新部署、有效缓存必须直接复用
+- **R5-02 文档矛盾**：DEPLOY 中「其他组合为空时仅记录」改为「未显式提供 SHA 时**拒绝自动下载**」，与 fail-closed 实现一致
+- **R5-03 体积文案**：`install.sh`、`market/README.md` 的「150MB」统一为「arm64 约 195MiB」
+- **R5-04 测试卫生**：`test_smoke_negatives.py` 注册 `addCleanup(shutil.rmtree, ...)`，不再残留 `/tmp/mcp-neg-*`
+
+### 外审 R4 的 4 条修复
+
+- **R4-01 HTTP 416 续传闭环**：显式捕获 `HTTPError 416`，解析 `Content-Range: bytes */N`；本地长度 == N → 视为传输完成，交给 SHA-256 校验；长度不符或无法解析 → 删除临时文件整包重下。新增 2 个用例（完整文件 + 416、部分文件 + 416）
+- **R4-02 冒烟协议校验**：校验 `jsonrpc == "2.0"`、`result`/`error` 互斥、`protocolVersion` 必须在支持列表、`capabilities.tools` 必须声明、每个工具 `inputSchema.type == "object"`、stdout 不得混入非 JSON 行。新增 `tests/test_smoke_negatives.py`（6 例：baseline / 空 result / 不支持协议 / 重复名 / 缺 inputSchema / 脏 stdout），全部进入 CI
+- **R4-03 ResourceWarning**：`test_downloader.py` 改用 `Path.read_bytes()/write_bytes()`；本地用 `-W error::ResourceWarning` 跑全部单测无告警
+- **R4-04 日志措辞**：`install.sh` 的转发器摘要日志改为「已计算并记录；未与可信预置摘要比对」，不再写成「已校验」
+
+### 外审 R3 的 6 条修复
+
+- **R3-01 Range 完整性**：`total=*` 一律拒绝并整包重下；校验本次响应体字节数 == `end-start+1`；200 响应校验 `Content-Length`。新增负例：`total=*`、服务器忽略 Range
+- **R3-02 冒烟语义**：`initialize` 校验 `protocolVersion` / `capabilities` / `serverInfo.name+version`；工具名必须唯一。新增负例：空 result、重复工具名（均实测 FAIL）
+- **R3-03 `PLAYWRIGHT_DOWNLOAD_HOST`**：文档与 docstring 明确它只对 `PW_MCP_BROWSER_BUILD=0` 生效；受控下载检测到该变量时 WARN 并引导改用 `PW_MCP_BROWSER_URL` + SHA
+- **R3-04 支持矩阵**：非 arm64+1237 且无内置 SHA → **拒绝自动下载**（不再「仅记录后部署」）；DEPLOY 增加支持矩阵说明，提示改用 `PW_MCP_BROWSER_BUILD=0`
+- **R3-05 锁 fail-closed**：`fcntl` 不可用 / 锁文件打开失败 / `flock` 失败 → 拒绝下载，不再静默无锁运行
+- **R3-06 验收记录**：以最终代码重跑空缓存真实下载，删除提示词中「尚未真实下载」的矛盾备注（见下）
+
+### 最终代码空缓存验收（R3 后，2026-12-13）
+
+- 环境：ZTE W200DS / Android 13 / proot Ubuntu 24 / arm64 / Node v24.19.0
+- 代码：v1.1.2（R3 修复后工作副本）
+- 空缓存：`/root/pw_v111/realclean_final`（下载前为空）
+- 下载：204,922,677 B；日志 **`SHA-256 校验通过：a188a0c1…`**（内置常量自动校验，不是仅记录）
+- 解压：642MB；`chrome` / `chrome_crashpad_handler` / `chrome_sandbox` / `libEGL.so` / `libGLESv2.so` 均 755
+- 并发锁：`.chromium-1237.lock` 创建成功，下载/校验/解压/部署全程持锁
+- 完整链路：`initialize` OK / `tools/list`=25 / `browser_navigate` OK（len=311）
+- 第二次启动：直接复用已部署的 1237 缓存（无重复下载），同一链路全通
+
+### 首次真实下载验收（R2 脚本，2026-12-13）
+
+- 空 `PLAYWRIGHT_BROWSERS_PATH=/root/pw_v111/realclean` → 受控下载 build 1237 成功
+- 下载体积 204,922,677 B；SHA-256 `a188a0c13a944da8eb9b327dd473bf0378a10e170b2729d75b7be4520a9cfa1a`
+- 解压后 642MB；`chrome` / `chrome_crashpad_handler` / `chrome_sandbox` / `libEGL.so` / `libGLESv2.so` / `libvk_swiftshader.so` / `libvulkan.so.1` 均可执行
+- 用这份真实二进制跑转发器完整链路：`initialize` OK / `tools/list`=25 / `browser_navigate` OK
+- 注：首次下载执行的是修复前脚本（helper 恰好已是 755）；修复后脚本按 `external_attr` 恢复权限，并对 chmod 失败 fail-closed
+
+### 本版实测（ZTE W200DS / Android 13 / proot Ubuntu 24 / arm64）
+
+- `tools/list` = 25，转发器完整链路 `initialize` / `navigate` 通过（`node=/usr/bin/node`、`npm=/usr/bin/npm`、`build=1237`）
+- 受控下载逻辑用本地 `file://` 假档案验证：下载 → SHA 记录 → 解压 → chmod → 原子部署全通；URL 缺失（3 次重试后失败）、哈希不符、ZIP 路径穿越三种失败场景均正确拒绝且无残留
+- CI 本地全绿：一致性 FAIL 0 / WARN 0，单测 15/15，负例 9/9，deploy 9/9，keepdeps 24/24，依赖版本探测 7/7，构建号一致性 11/11，`--dry-run` 两种模式 exit 0
+
 ## [1.1.1] - 2026-12-06
 
 ### 跟上上游 0.0.86

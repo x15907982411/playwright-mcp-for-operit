@@ -363,6 +363,44 @@ def _mentions(text: str, var: str) -> bool:
     return re.search(r"\b" + re.escape(var) + r"\b", text) is not None
 
 
+# ------------------------------------------------------------------ 2b. 上游版本
+section("2b. 上游 MCP 版本一致性")
+_pkg = json.loads(read("package.json"))
+_up = (_pkg.get("dependencies") or {}).get("@playwright/mcp", "")
+if not _up:
+    fail("package.json 未声明 @playwright/mcp")
+else:
+    ok(f"基准上游版本（package.json）= {_up}")
+    _m = re.search(r'^MCP_VER="([^"]+)"', read("install.sh"), re.M)
+    if _m and _m.group(1) == _up:
+        ok(f"install.sh MCP_VER = {_up}")
+    else:
+        fail(f"install.sh MCP_VER = {_m.group(1) if _m else '未找到'}（期望 {_up}）")
+    _m = re.search(r'os\.environ\.get\("PW_MCP_VER",\s*"([^"]+)"\)', read("scripts/playwrightmcp.py"))
+    if _m and _m.group(1) == _up:
+        ok(f"转发器默认 MCP_VER = {_up}")
+    else:
+        fail(f"转发器默认 MCP_VER = {_m.group(1) if _m else '未找到'}（期望 {_up}）")
+    _head = re.search(r'一键部署脚本 \(v([\d.]+)\)', read("install.sh"))
+    _pv = json.loads(read("package.json"))["version"]
+    if _head and _head.group(1) == _pv:
+        ok(f"install.sh 头部版本 = {_pv}")
+    else:
+        fail(f"install.sh 头部版本 = {_head.group(1) if _head else '未找到'}（期望 {_pv}）")
+    for _rel in ("README.md", "docs/DEPLOY.md"):
+        _txt = read(_rel)
+        _vers = sorted(set(re.findall(r'0\.0\.\d+', _txt)))
+        _stale = [v for v in _vers if v != _up]
+        if _stale:
+            fail(f"{_rel} 出现过期上游版本：{', '.join(_stale)}（期望 {_up}）")
+        else:
+            ok(f"{_rel} 上游版本引用一致（{len(_vers)} 个）")
+    for _rel in ("docs/DEPLOY.md",):
+        if re.search(r'\d+\.\d+\.\d+-alpha', read(_rel)):
+            warn(f"{_rel} 仍写死下游 alpha 版本号（建议改为「由当前依赖元数据决定」）")
+        else:
+            ok(f"{_rel} 未写死下游 alpha 版本")
+
 # ------------------------------------------------------------------ 3. 环境变量
 section("3. 环境变量对照（代码 ⇄ docstring ⇄ DEPLOY 表）")
 code = read("scripts/playwrightmcp.py")
@@ -407,12 +445,16 @@ elif not m:
     warn("tests/test_find_chrome.py 中未匹配到 ENV_KEYS = (...)，漂移检查已跳过")
 else:
     # 提取括号内所有大写标识符：同时兼容 ' 与 " 两种引号风格
-    test_keys = set(re.findall(r"[A-Z_]{4,}", m.group(1)))
+    test_keys = set(re.findall(r"[A-Z0-9_]{4,}", m.group(1)))
+    env_read.discard("PATH")  # 系统标准变量，不需要出现在 ENV_KEYS
     drift = sorted(env_read - test_keys)
     if drift:
         warn(f"tests/test_find_chrome.py 的 ENV_KEYS 未覆盖：{', '.join(drift)}（环境变量集可能漂移）")
     else:
         ok(f"ENV_KEYS 覆盖全部 {len(env_read)} 个环境变量")
+    extra = sorted(k for k in test_keys - env_read if k not in ("HOME",))
+    if extra:
+        warn(f"tests/test_find_chrome.py 的 ENV_KEYS 含代码未读取的键：{chr(44).join(extra)}（反向漂移）")
 
 # ------------------------------------------------------------------ 4. 禁用命令
 section("4. 禁用命令扫描（install chromium）")
@@ -464,6 +506,37 @@ for dirpath, dirnames, filenames in os.walk(ROOT):
             if anchor in set(re.findall(r'<a\s+id="([^"]+)"', ttext)):
                 continue
             warn(f"{rel}：跨文件锚点 #{anchor} 在 {target} 中未找到 <a id>")
+
+# ------------------------------------------------------------------ 5b. 围栏配对
+section("5b. Markdown 代码围栏配对")
+_fence_bad = []
+for _dp, _dn, _fn in os.walk(ROOT):
+    _dn[:] = [d for d in _dn if d not in SKIP_DIRS]
+    for _name in _fn:
+        if not _name.endswith(".md"):
+            continue
+        _path = os.path.join(_dp, _name)
+        _rel = os.path.relpath(_path, ROOT)
+        _open = None
+        for _i, _line in enumerate(open(_path, encoding="utf-8").read().split("\n"), 1):
+            _st = _line.strip()
+            if not _st.startswith("```"):
+                continue
+            _info = _st[3:].strip()
+            if _open is None:
+                _open = (_i, _info)
+            elif _info:
+                _fence_bad.append(f"{_rel}:L{_i} 闭合围栏带内容 {_info!r}（配对自 L{_open[0]}）")
+                _open = (_i, _info)
+            else:
+                _open = None
+        if _open is not None:
+            _fence_bad.append(f"{_rel}:L{_open[0]} 围栏未闭合")
+if _fence_bad:
+    for _x in _fence_bad:
+        fail(_x)
+else:
+    ok("所有 Markdown 围栏配对正确")
 
 # ------------------------------------------------------------------ 6. 敏感信息
 section("6. 敏感信息扫描")
